@@ -1,0 +1,355 @@
+Erklärungen für den Quellcode
+
+Die Grundidee: Warum mehrere Dateien?
+
+Stell dir vor, du schreibst alles in eine einzige 1300-Zeilen-Datei. Das funktioniert, aber wenn du nach einer Woche
+etwas ändern willst, musst du erstmal ewig suchen. Deshalb haben wir den Code in 6 spezialisierte Dateien aufgeteilt —
+jede hat genau eine Aufgabe:
+
+grafik_rechner/
+│
+├── __main__.py    → Startet das Programm
+├── constants.py   → Alle festen Werte (Farben, Einheiten)
+├── utils.py       → Kleine Hilfsfunktionen
+├── calculator.py  → Die Rechenlogik
+├── widgets.py     → Wiederverwendbare GUI-Bausteine
+├── tabs.py        → Jeder Tab (Rechner, Plot, ...) als eigene Klasse
+└── app.py         → Baut das Fenster zusammen
+
+Das nennt man Trennung von Verantwortlichkeiten — jede Datei kümmert sich nur um ihren eigenen Bereich.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 1. constants.py — Die Wörterbücher mit festen Werten
+
+Diese Datei enthält keine Funktionen, nur Daten. Das Konzept dahinter:
+Alles was sich nie ändert (Farben, Umrechnungsfaktoren), kommt an einen zentralen Ort.
+Wenn du irgendwann eine Farbe ändern willst, machst du das hier — und automatisch ändert sie sich überall im Programm.
+
+
+Themes sind verschachtelte Dictionaries. Ein Dictionary ist wie ein Nachschlagewerk:
+
+-----------------------------------------------------------------------------
+THEMES = {
+    "dark": {           # Schlüssel "dark" → ein weiteres Dictionary
+        "bg": "#1c1c1e" # Schlüssel "bg" → der Hex-Farbcode des Hintergrunds
+    }
+}
+# Zugriff: THEMES["dark"]["bg"]  → ergibt "#1c1c1e"
+----------------------------------------------------------------------------
+
+Jeder Farbcode wie #1c1c1e ist ein Hex-Farbcode — die drei Paare stehen für Rot, Grün, Blau, jeweils als Hexadezimalzahl
+von 00 (dunkel) bis FF (hell). #1c1c1e ist sehr dunkelgrau.
+
+
+UNITS funktioniert nach demselben Prinzip, enthält aber Umrechnungsfaktoren. Der Trick dabei ist, dass alle Einheiten
+einer Kategorie auf dieselbe Basiseinheit bezogen werden (z. B. Meter für Länge). Um von Kilometer nach Zoll
+umzurechnen, teilt man erst durch den Kilometer-Faktor (zurück zu Metern), dann multipliziert man mit dem Zoll-Faktor.
+Temperatur ist eine Ausnahme, weil die Formel nicht linear ist — deshalb steht dort None als Platzhalter und die
+Umrechnung passiert in utils.py separat.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 2. utils.py — Kleine Werkzeuge
+
+Hier leben Funktionen, die von mehreren anderen Dateien gebraucht werden. Sie haben keine Abhängigkeit zur GUI.
+
+
+fmt(v) — Zahlen schön anzeigen:
+
+--------------------------------------------------------------------------------------------------------
+def fmt(v: float) -> str:
+    if v != v:        return "Fehler"   # NaN-Erkennung: NaN ist die einzige Zahl, die ≠ sich selbst ist
+    if abs(v) > 1e15: return f"{v:.6e}" # Sehr große Zahlen in Wissenschaftsnotation
+    if v == int(v):   return str(int(v))# 3.0 → "3" (kein unnötiges Komma)
+    return f"{v:.10f}".rstrip("0")      # 0.333333... → "0.3333333333" (ohne Nullen am Ende)
+--------------------------------------------------------------------------------------------------------
+
+
+safe_eval(expr, ns) — Formeln sicher auswerten:
+
+Das Problem: Python hat eine eingebaute eval()-Funktion, die beliebigen Code ausführt. Das ist gefährlich — jemand
+könnte "__import__('os').system('rm -rf /')" eingeben. Deshalb bauen wir eine Whitelist: ein Dictionary mit nur den
+Funktionen, die wir erlauben (sin, cos, sqrt, ...). Alles andere ist gesperrt:
+
+-------------------------------------------------------------------
+eval(code, {"__builtins__": {}}, allowed)
+#           ↑ keine eingebauten Funktionen   ↑ nur unsere Whitelist
+-------------------------------------------------------------------
+
+
+prep_expr(expr) — Nutzereingaben normalisieren:
+
+Wenn jemand 2x schreibt, versteht Python das nicht — es braucht 2*x. Diese Funktion macht solche Übersetzungen mit
+regulären Ausdrücken (re). Ein regulärer Ausdruck ist ein Suchmuster. r"(\d)(x)" bedeutet: "finde eine Ziffer gefolgt
+von x" — und r"\1*\2" ersetzt das durch "Ziffer * x".
+
+
+hex_lighten / hex_darken — Farben aufhellen/abdunkeln:
+
+Für den Hover-Effekt (wenn die Maus über einem Button ist) wird die Hintergrundfarbe etwas heller. Diese Funktionen
+lesen die drei Farbkanäle (R, G, B) aus dem Hex-Code, verschieben sie richtung 255 (heller) oder 0 (dunkler), und bauen
+den Code wieder zusammen.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 3. calculator.py — Das Herzstück: Die Rechenlogik
+
+Diese Datei ist komplett ohne GUI — kein tkinter, keine Buttons. Sie ist eine sogenannte Zustandsmaschine:
+sie speichert den aktuellen Zustand des Rechners und verändert ihn je nach Befehl.
+
+
+Was ist eine Klasse?
+Du kennst Funktionen. Eine Klasse ist wie ein Bauplan für ein Objekt, das sowohl Daten (Attribute) als auch Funktionen
+(Methoden) zusammenfasst. Calculator ist so ein Bauplan:
+
+-------------------------------------------------------------------
+class Calculator:
+    def __init__(self):   # __init__ wird beim Erstellen aufgerufen
+        self.current = "0"  # self = "dieses Objekt selbst"
+        self.history = []
+-------------------------------------------------------------------
+
+Wenn du calc = Calculator() schreibst, entsteht ein konkretes Objekt nach diesem Bauplan.
+self ist immer eine Referenz auf dieses konkrete Objekt.
+
+
+Der Zustand des Rechners
+
+Der Rechner merkt sich zu jeder Zeit:
+
+------------------------------------------------------------------------
+current    = "8"      # was gerade auf dem Display steht
+previous   = "3"      # die linke Seite der Rechnung
+operator   = "+"      # der Operator, auf dessen rechte Seite wir warten
+just_equal = False    # ob gerade ein Ergebnis angezeigt wird
+_left      = 3.0      # linker Operand als Zahl (für Kettenrechnungen)
+_paren_stack = []     # Stapel für offene Klammern
+_memory    = 0.0      # Speicher (M-Tasten)
+------------------------------------------------------------------------
+
+
+Wie eine Rechnung abläuft — Schritt für Schritt
+
+Beispiel: Der Nutzer drückt 3, +, 4, =:
+
+    1. input_digit("3"): current = "3"
+    2. set_operator("+"): _left = 3.0, previous = "3", operator = "+", current = "0"
+    3. input_digit("4"): current = "4"
+    4. calculate(): baut den Ausdruck "3 + 4", ruft _execute() auf → result = 7, current = "7"
+
+
+Kettenrechnungen — das clevere Detail
+
+Was passiert bei 3 + 4 × 5? Wenn der Nutzer nach 3 + 4 noch × drückt, bevor er = drückt, soll zunächst 3 + 4 = 7
+berechnet werden, und dann erst 7 × 5. Das passiert in set_operator():
+
+----------------------------------------------------------------------------
+def set_operator(self, op):
+    if self.operator and not self.just_equal:  # läuft schon ein Operator?
+        self._execute()                         # dann erst abschließen!
+    self._left = float(self.current)           # neuen linken Operand merken
+    self.operator = op
+    self.current = "0"
+----------------------------------------------------------------------------
+
+
+Klammern — der Stack
+
+Klammern werden mit einem Stack (Stapel) gelöst. Stell dir einen Stapel Teller vor — du legst immer oben drauf und
+nimmst immer oben weg.
+
+Beim ( wird der aktuelle Kontext (linker Operand + Operator) oben auf den Stapel gelegt und alles zurückgesetzt:
+
+---------------------------------------------------------------------------
+def open_paren(self):
+    self._paren_stack.append((self._left, self.operator))  # auf den Stapel
+    self._left = None
+    self.operator = None
+    self.current = "0"
+---------------------------------------------------------------------------
+
+Beim ) wird das innere Ergebnis berechnet, dann der äußere Kontext vom Stapel geholt:
+
+---------------------------------------------------------------------------------
+def close_paren(self):
+    if self.operator:
+        self._execute()           # inneres Ergebnis berechnen
+    inner = self.current
+    self._left, self.operator = self._paren_stack.pop()  # äußeren Kontext zurück
+    self.current = inner
+---------------------------------------------------------------------------------
+
+
+SCI_OPS ist ein Dictionary, das Button-Beschriftungen auf Lambda-Funktionen abbildet.
+Ein Lambda ist eine einzeilige anonyme Funktion:
+
+------------------------------------------
+"sin": lambda x: math.sin(math.radians(x))
+# entspricht:
+def sin_in_grad(x):
+    return math.sin(math.radians(x))
+------------------------------------------
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 4. widgets.py — Wiederverwendbare Bausteine
+
+Hier wird der Code für Elemente definiert, die an mehreren Stellen auftauchen.
+
+
+make_button() ist eine Fabrikfunktion — sie nimmt Einstellungen entgegen und gibt einen fertig konfigurierten Button
+zurück. Das Muster vermeidet Code-Wiederholung: statt jeden Button einzeln zu stylen, ruft man diese Funktion auf.
+Besonders interessant sind die Hover-Effekte:
+
+-------------------------------------------------------------------------------
+btn.bind("<Enter>", lambda _: btn.configure(bg=hover))   # Maus drüber → heller
+btn.bind("<Leave>", lambda _: btn.configure(bg=bg))      # Maus weg → normal
+-------------------------------------------------------------------------------
+
+bind registriert eine Funktion für ein Ereignis. <Enter> bedeutet nicht die Enter-Taste, sondern
+"Maus betritt das Widget".
+
+
+HistoryPanel ist eine Klasse, die ein ganzes zusammengesetztes Widget kapselt — Überschrift, zwei Buttons, eine
+scrollbare Liste. Statt diese 40 Zeilen Code in tabs.py zu haben, stecken sie hier in einer wiederverwendbaren Klasse.
+Die Methode refresh(history) aktualisiert die Liste mit neuen Einträgen.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 5. app.py — Der Dirigent
+
+App ist die Klasse, die alles zusammenhält. Sie besitzt den Calculator, alle Display-Variablen, und kennt alle
+Tab-Objekte.
+
+
+tk.StringVar — Magische Variablen
+
+Das ist ein wichtiges tkinter-Konzept. Eine normale Python-Variable hat keinen Bezug zur GUI. Eine StringVar aber ist
+mit einem Label verknüpft — ändert sich die Variable, aktualisiert sich das Label automatisch:
+
+--------------------------------------------------------
+self.main_var = tk.StringVar(value="0")
+# ... irgendwo im Label:
+tk.Label(..., textvariable=self.main_var)
+# Jetzt gilt:
+self.main_var.set("42")  # → das Label zeigt sofort "42"
+--------------------------------------------------------
+
+
+@property — Attribute aus Methoden
+
+-------------------------------------------
+@property
+def is_dark(self) -> bool:
+    return self._theme_name.get() == "dark"
+-------------------------------------------
+
+Durch @property kann man app.is_dark wie eine normale Variable lesen (app.is_dark), obwohl im Hintergrund eine Methode
+aufgerufen wird. Das ist nützlich wenn der Wert jedes Mal frisch berechnet werden muss.
+
+
+Der Notebook (Tab-Leiste)
+
+---------------------------------------------------------------------
+self.nb = ttk.Notebook(self._nb_frame)  # erstellt die Tab-Leiste
+frame = ttk.Frame(self.nb)              # leerer Rahmen für einen Tab
+self.nb.add(frame, text="🔢 Rechner")   # Tab registrieren
+tab_obj.build(frame)                    # Tab-Inhalt reinbauen
+---------------------------------------------------------------------
+
+Jeder Tab ist eine Instanz einer Klasse aus tabs.py. build(frame) bekommt den leeren Rahmen und füllt ihn mit Widgets.
+
+
+Die Callback-Kette
+
+Wenn der Nutzer 5 tippt, läuft folgendes ab:
+
+----------------------------------------------------------------------------------
+Tastendruck / Button-Klick
+    → app.c_d("5")                    # in app.py
+        → self.calc.input_digit("5")  # in calculator.py: Zustand ändern
+        → self._upd()                 # Display aktualisieren
+            → self.main_var.set("5")  # StringVar setzen → Label aktualisiert sich
+----------------------------------------------------------------------------------
+
+Die c_-Methoden in app.py sind kurze Weiterleitungen. Sie trennen die GUI-Schicht (app) von der Logik-Schicht
+(calculator).
+
+
+Theme umschalten — rekursives Einfärben
+
+_recolor_widgets() durchläuft rekursiv den gesamten Widget-Baum. Rekursiv bedeutet: die Funktion ruft sich selbst auf,
+für jeden Container tiefer im Baum:
+
+------------------------------------------------------------------------------------
+def _recolor(widget):
+    widget.configure(bg=T["bg"])            # dieses Widget einfärben
+    for child in widget.winfo_children():   # alle Kinder holen
+        _recolor(child)                     # Kinder ebenfalls einfärben (rekursiv!)
+------------------------------------------------------------------------------------
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 6. tabs.py — Die sechs Tabs
+
+Alle Tab-Klassen erben von _BaseTab. Vererbung bedeutet: die Kindklasse bekommt automatisch alle Methoden der
+Elternklasse. _BaseTab stellt Hilfsmethoden bereit, die jeder Tab braucht: self.btn(...), self.lbl(...), self.ent(...).
+Das verhindert, dass in jeder Tab-Klasse derselbe Button-Erstellungscode steht.
+
+------------------------------------------------------------------------------------
+class CalcTab(_BaseTab):   # erbt von _BaseTab
+    def build(self, parent):
+        self.btn(parent, "AC", "btn_red", self.app.c_ac)  # btn() kommt aus _BaseTab
+------------------------------------------------------------------------------------
+
+Jeder Tab baut sich über seine build(parent)-Methode auf. Das Muster ist immer gleich: Frame erstellen, darin Labels,
+Entries und Buttons platzieren, Callbacks verbinden.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+📄 7. __main__.py — Der Startknopf
+
+Diese Datei ist winzig und macht nur eines: Sie sorgt dafür, dass Python das Elternverzeichnis kennt, und startet dann
+die App:
+
+------------------------------------------------------------------------
+parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, parent_dir)  # Pfad registrieren
+
+from grafik_rechner.app import App  # jetzt kann Python das Paket finden
+
+root = tk.Tk()    # erstellt das Hauptfenster
+App(root)         # befüllt es
+root.mainloop()   # startet die Ereignisschleife
+------------------------------------------------------------------------
+
+mainloop() ist die Ereignisschleife — sie läuft endlos, wartet auf Mausklicks und Tastendrücke, und leitet sie an die
+richtigen Handler weiter. Erst wenn das Fenster geschlossen wird, endet sie.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+🔄 Das große Bild — wie alles zusammenspielt
+
+__main__.py
+    └── erstellt tk.Tk() und App()
+            └── app.py (App)
+                    ├── erstellt Calculator()  ← calculator.py
+                    ├── erstellt 6 Tab-Objekte ← tabs.py
+                    │       └── jeder Tab nutzt make_button() ← widgets.py
+                    ├── liest Farben aus THEMES ← constants.py
+                    └── nutzt fmt(), safe_eval() ← utils.py
+
+
+Der Datenfluss bei einem Tastendruck:
+
+Nutzer drückt Taste
+  → app._key_handler()      erkennt welche Taste
+  → app.c_d("7")            leitet weiter
+  → calc.input_digit("7")   ändert den Zustand
+  → app._upd()              aktualisiert die Anzeige
+  → StringVar.set()         tkinter zeichnet das Label neu
+
+
+Das ist das Grundprinzip moderner GUI-Programmierung: Modell (calculator.py) und Ansicht (widgets, tabs) sind getrennt,
+und app.py verbindet beides.
